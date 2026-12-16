@@ -3,6 +3,7 @@
 
 import { vaultOf, DEFAULT_VAULT, uniq, displayName, folderPath } from './model.js';
 import { analyse, mergeGroup } from './analysis.js';
+import { DEFAULT_HIDDEN, sortValue } from './grid.js';
 
 // ---------- preferences ----------
 
@@ -11,6 +12,7 @@ const PREFS_KEY = 'vault-convert:prefs';
 export const DEFAULT_PREFS = {
   theme: 'system',
   density: 'comfortable',
+  viewMode: 'list', // 'list' or 'grid'
   sort: 'name',
   maskDetail: true,
   autoLockMinutes: 5,
@@ -50,7 +52,20 @@ export const state = {
   /** Set while a KeePass database is open: { db, kd, fileName, handle, loadedMtime, dirty, lastBytes, pendingLocked } */
   kdbx: null,
   locked: false,
+  /** Spreadsheet view. Lives in memory only, because custom column names can themselves be private. */
+  grid: newGridState(),
 };
+
+export function newGridState() {
+  return {
+    order: [], // column ids, see grid.js
+    hidden: new Set(DEFAULT_HIDDEN),
+    sort: null, // { id, dir: 1 | -1 } or null to use the Sort menu
+    focus: null, // { id: item id, col: column id }
+    restoreFocus: false,
+    reveal: false, // show password cells
+  };
+}
 
 /** The UI registers its render function here, so state operations can trigger redraws without importing the UI. */
 export const hooks = { render: () => {}, changed: () => {} };
@@ -164,6 +179,7 @@ export function wipe() {
   state.editMode = false;
   state.history = [];
   state.analysis = analyse([]);
+  state.grid = newGridState();
 }
 
 // ---------- selectors ----------
@@ -204,6 +220,9 @@ export const SORTERS = {
 
 export function visibleItems() {
   const q = state.query.trim();
-  const sorter = SORTERS[prefs.sort] || SORTERS.name;
+  const g = state.grid.sort;
+  const sorter = prefs.viewMode === 'grid' && g
+    ? (a, b) => g.dir * sortValue(a, g.id).localeCompare(sortValue(b, g.id), undefined, { numeric: true })
+    : SORTERS[prefs.sort] || SORTERS.name;
   return state.items.filter((it) => inView(it) && matches(it, q)).sort(sorter);
 }

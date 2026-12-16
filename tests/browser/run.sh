@@ -6,7 +6,7 @@ export VC_TMP="${VC_TMP:-/tmp/vc-browser}"
 mkdir -p "$VC_TMP"
 node mk.mjs "$VC_TMP/test.kdbx"
 node mkbw.mjs "$VC_TMP/bw-enc.json"
-for t in ui1 ui2 ui3 ui4; do echo "== $t"; python3 $t.py; done
+for t in ui1 ui2 ui3 ui4 ui5 ui6; do echo "== $t"; python3 $t.py; done
 python3 - <<PY
 from pykeepass import PyKeePass
 import os

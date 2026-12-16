@@ -6,6 +6,9 @@ import { state, prefs, getItem, liveItems, trashedItems, allVaults, foldersOf, v
 import { suggestTotpTargets, passwordStrength } from './analysis.js';
 import { totpCode, secondsLeft, parseTotpInput, isValidTotp } from './totp.js';
 import { FORMATS } from './exporters.js';
+import {
+  getCell, syncOrder, columnLabel, isSecretColumn, concealedNames, isCustomId, coreColumn, customName,
+} from './grid.js';
 import { $, esc, fmtDate, fmtSize } from './ui/dom.js';
 import { icon } from './ui/icons.js';
 import { canUseFileHandles } from './ui/fileio.js';
@@ -13,7 +16,7 @@ import { canUseFileHandles } from './ui/fileio.js';
 const IMPORT_LABELS = [
   'KeePass .kdbx (open directly)', 'Bitwarden (JSON, CSV, encrypted JSON)', '1Password (1PUX, 1PIF, CSV)', 'Proton Pass (CSV)',
   'Dashlane (CSV, JSON)', 'LastPass (CSV)', 'KeePass 2 (XML, CSV)', 'KeePassXC (CSV)', 'Enpass (JSON, CSV)',
-  'Monica (generic JSON or CSV)', 'Apple Passwords (CSV)', 'Chrome, Edge, Google (CSV)', 'Firefox (CSV)', 'Any CSV with a header row',
+  'Any JSON (lists, nested, keyed, JSON Lines)', 'Monica (JSON or CSV)', 'Apple Passwords (CSV)', 'Chrome, Edge, Google (CSV)', 'Firefox (CSV)', 'Any CSV with a header row',
 ];
 
 export function renderAll() {
@@ -188,6 +191,17 @@ function renderWorkspace() {
   bulk.hidden = state.selected.size === 0;
   bulk.innerHTML = state.selected.size ? bulkBar() : '';
 
+  const gridMode = prefs.viewMode === 'grid' && state.view.kind !== 'trash';
+  $('#table').classList.toggle('grid', gridMode);
+  for (const b of document.querySelectorAll('.seg [data-mode]')) b.classList.toggle('on', b.dataset.mode === prefs.viewMode);
+  const bar = $('#gridbar');
+  bar.hidden = !gridMode;
+  bar.innerHTML = gridMode ? gridBar() : '';
+  if (gridMode) renderGrid(list);
+  else renderList(list, a, cols, colCount);
+}
+
+function renderList(list, a, cols, colCount) {
   $('#thead').innerHTML = `<tr>${[
     `<th class="c-check"><input type="checkbox" data-action="select-all" aria-label="Select all visible" ${list.length && list.every((i) => state.selected.has(i.id)) ? 'checked' : ''}/></th>`,
     '<th class="c-fav" aria-label="Favourite"></th>',
@@ -204,6 +218,91 @@ function renderWorkspace() {
     ? list.map((it) => rowHtml(it, a, cols)).join('')
     : `<tr><td colspan="${colCount}" class="empty">${state.query ? 'Nothing matches your search.' : state.view.kind === 'trash' ? 'The recycle bin is empty.' : 'Nothing here yet. Use Import, or add an item with + New.'}</td></tr>`;
 }
+
+// ---------- grid (spreadsheet) view ----------
+
+function gridBar() {
+  return `
+    <button class="btn sm" data-action="row-add">+ Row</button>
+    <button class="btn sm" data-action="col-add">+ Column</button>
+    <button class="btn sm" data-action="cols-menu">Columns…</button>
+    <label class="check"><input type="checkbox" data-action="grid-reveal" ${state.grid.reveal ? 'checked' : ''}/> Show passwords</label>
+    <span class="hint">Click a cell, then press Enter to edit. Ctrl+C copies it. You can paste from a spreadsheet. Use ▾ on a header for column options.</span>`;
+}
+
+/** The columns currently shown, in order. */
+export function gridColumns() {
+  state.grid.order = syncOrder(state.grid.order, state.items);
+  return state.grid.order.filter((id) => !state.grid.hidden.has(id));
+}
+
+function cellText(it, id) {
+  const raw = getCell(it, id);
+  if (id === 'url') return raw.split('\n').join(', ');
+  if (id === 'notes') return raw.replace(/\s+/g, ' ');
+  return raw;
+}
+
+function renderGrid(list) {
+  const g = state.grid;
+  const cols = gridColumns();
+  const concealed = concealedNames(state.items);
+  const focus = g.focus && list.some((i) => i.id === g.focus.id) && cols.includes(g.focus.col) ? g.focus : null;
+  const first = list[0] && cols[0] ? { id: list[0].id, col: cols[0] } : null;
+  const tab = focus || first;
+  const allSelected = list.length && list.every((i) => state.selected.has(i.id));
+
+  $('#thead').innerHTML = `<tr>
+    <th class="c-check"><input type="checkbox" data-action="select-all" aria-label="Select all visible" ${allSelected ? 'checked' : ''}/></th>
+    <th class="c-open" aria-label="Open"></th>
+    ${cols.map((id) => {
+      const sorted = g.sort && g.sort.id === id ? (g.sort.dir > 0 ? ' ▲' : ' ▼') : '';
+      const label = columnLabel(id);
+      return `<th class="gh${isCustomId(id) ? ' custom' : ''}" data-col="${esc(id)}">
+        <span class="gh-in"><button class="gh-label" data-action="col-sort" data-col="${esc(id)}" title="Sort by ${esc(label)}">${esc(label)}${sorted}</button>
+        <button class="gh-menu" data-action="col-menu" data-col="${esc(id)}" aria-label="Options for column ${esc(label)}" title="Column options">▾</button></span>
+      </th>`;
+    }).join('')}
+    <th class="c-addcol"><button class="btn sm ghost" data-action="col-add" title="Add a column" aria-label="Add a column">+</button></th>
+    <th class="c-del" aria-label="Delete"></th>
+  </tr>`;
+
+  $('#rows').innerHTML = list.length
+    ? list.map((it) => {
+      const sel = state.selected.has(it.id);
+      return `<tr data-row="${it.id}" class="${sel ? 'selected' : ''}${state.openId === it.id ? ' open' : ''}">
+        <td class="c-check"><input type="checkbox" data-action="select" data-id="${it.id}" ${sel ? 'checked' : ''} aria-label="Select row"/></td>
+        <td class="c-open"><button class="rowopen" data-action="open-row" data-id="${it.id}" title="Open details" aria-label="Open details">${icon('edit', 14)}</button></td>
+        ${cols.map((id) => {
+          const col = coreColumn(id);
+          const secret = isSecretColumn(id, concealed);
+          const raw = getCell(it, id);
+          const isTab = tab && tab.id === it.id && tab.col === id;
+          let inner;
+          if (col?.kind === 'bool') inner = `<button class="star${it.favorite ? ' on' : ''}" data-action="fav" data-id="${it.id}" aria-label="Toggle favourite" tabindex="-1">★</button>`;
+          else if (secret && !g.reveal) inner = `<span class="ct dots">${raw ? '••••••••' : ''}</span>`;
+          else inner = `<span class="ct">${esc(cellText(it, id))}</span>`;
+          return `<td class="cell${secret ? ' secret' : ''}${col?.multiline ? ' wide' : ''}" tabindex="${isTab ? 0 : -1}" data-id="${it.id}" data-col="${esc(id)}">${inner}</td>`;
+        }).join('')}
+        <td class="c-addcol"></td>
+        <td class="c-del"><button class="rowdel" data-action="delete-item" data-id="${it.id}" title="${state.kdbx ? 'Move to recycle bin' : 'Delete row'}" aria-label="Delete row">✕</button></td>
+      </tr>`;
+    }).join('')
+    : `<tr><td colspan="${cols.length + 4}" class="empty">${state.query ? 'Nothing matches your search.' : 'No rows yet. Use + Row, import a file, or paste cells from a spreadsheet.'}</td></tr>`;
+
+  if (g.restoreFocus && focus) {
+    g.restoreFocus = false;
+    cellEl(focus.id, focus.col)?.focus({ preventScroll: false });
+  }
+}
+
+/** The grid cell element for an item and column, or null. */
+export function cellEl(id, col) {
+  for (const td of document.querySelectorAll('#rows td.cell')) if (td.dataset.id === id && td.dataset.col === col) return td;
+  return null;
+}
+
+export { customName };
 
 function quickButtons(it) {
   const b = (action, what, ico, tip) => `<button class="qbtn" data-action="${action}" data-what="${what}" data-id="${it.id}" title="${tip}" aria-label="${tip}">${icon(ico, 15)}</button>`;

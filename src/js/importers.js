@@ -4,7 +4,10 @@
 
 import { parseCsv, detectDelimiter } from './csv.js';
 import { readZip } from './zip.js';
-import { newItem, toIso, hostOf, splitUrls, uid, DEFAULT_VAULT } from './model.js';
+import { newItem, toIso, hostOf, uid, DEFAULT_VAULT } from './model.js';
+import {
+  norm, humanize, SENSITIVE, flattenRecord, parseRecords, findRecords, parseJsonLines, recordsToItems, describeColumns,
+} from './records.js';
 import { isKdbx, openKdbx } from './kdbx.js';
 import { decryptBitwardenExport, BitwardenCryptoError } from './bwcrypto.js';
 import { addAttachmentBytes } from './attachments.js';
@@ -20,27 +23,6 @@ export class NeedsPassword extends Error {
 
 const BW_TYPE = { 1: 'login', 2: 'note', 3: 'card', 4: 'identity' };
 const CAT_1PUX = { '001': 'login', '005': 'login', '002': 'card', '003': 'note', '004': 'identity' };
-
-// Normalised header names (lower case, letters and digits only) for each logical field.
-const FIELD_ALIASES = {
-  name: ['name', 'title', 'itemname', 'entryname', 'itemtitle', 'label', 'entry', 'accountname', 'displayname'],
-  url: ['url', 'uri', 'uris', 'urls', 'website', 'webaddress', 'web', 'link', 'loginuri', 'loginuris', 'origin', 'formactionorigin', 'location'],
-  username: ['username', 'loginusername', 'user', 'loginname', 'email', 'userid', 'useremail', 'usernameemail', 'accountusername'],
-  password: ['password', 'loginpassword', 'pass', 'pwd', 'passwordvalue', 'secret'],
-  totp: ['totp', 'otp', 'otpauth', 'loginotp', 'logintotp', 'onetimepassword', 'totpsecret', 'totpuri', 'twofactor', 'authenticator'],
-  notes: ['notes', 'note', 'notesplain', 'extra', 'comments', 'comment', 'memo', 'description', 'loginnotes', 'secretnotes'],
-  folder: ['folder', 'foldername', 'folders', 'folderpath', 'grouping', 'group', 'groupname', 'groups'],
-  vault: ['vault', 'vaultname', 'collection', 'collections', 'space', 'library'],
-  favorite: ['favorite', 'favourite', 'favorites', 'favourites', 'fav', 'starred', 'isfavorite'],
-  type: ['type', 'itemtype', 'kind', 'category', 'templatetype', 'typename'],
-  created: ['created', 'createdat', 'createtime', 'timecreated', 'dateadded', 'datecreated', 'creationtime', 'creationdate'],
-  updated: ['updated', 'updatedat', 'lastmodified', 'modifiedat', 'timemodified', 'timelastmodified', 'revisiondate', 'lastmodifieddate', 'updatetime', 'lastmodificationtime'],
-  tags: ['tags', 'tag', 'labels'],
-};
-
-const SENSITIVE = /pin|secret|cvv|cvc|code|number|passport|security|password/i;
-const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-const humanize = (k) => k.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_.]+/g, ' ').replace(/^./, (c) => c.toUpperCase());
 
 /**
  * Entry point. `bytes` is a Uint8Array of the file contents.
@@ -75,7 +57,14 @@ export async function parseFile(fileName, bytes, options = {}) {
     else result = parseCsvText(text, []);
   }
   const items = result.items.map((it) => ({ ...it, source: result.format }));
-  return { ...result, items, fileName, count: items.length };
+  return {
+    ...result,
+    items,
+    fileName,
+    count: items.length,
+    // Files read from named columns can be re-mapped in the import dialog.
+    columns: result.records ? describeColumns(result.records) : null,
+  };
 }
 
 function decodeText(bytes) {
@@ -106,11 +95,13 @@ async function parseJson(text, warnings, options = {}) {
   try {
     data = JSON.parse(text);
   } catch (e) {
-    throw new Error(`Invalid JSON: ${e.message}`);
+    const lines = parseJsonLines(text); // JSON Lines: one object per line
+    if (!lines) throw new Error(`Invalid JSON: ${e.message}`);
+    data = lines;
   }
   if (Array.isArray(data)) {
     if (data.some((i) => i && Array.isArray(i.fields))) return parseEnpassJson({ items: data }, warnings);
-    return parseRecords(data.filter((o) => o && typeof o === 'object').map((o) => flattenRecord(o)), 'Generic JSON', warnings);
+    return recordsFromJson(data, 'Generic JSON', warnings);
   }
   if (!data || typeof data !== 'object') throw new Error('Unrecognised JSON structure.');
   if (data.format === 'vault-convert' && Array.isArray(data.items)) return parseVaultConvertJson(data, warnings);
@@ -121,21 +112,23 @@ async function parseJson(text, warnings, options = {}) {
     const result = await parseJson(inner, warnings, {});
     return { ...result, format: 'Bitwarden JSON (encrypted)' };
   }
-  if (data.accounts) return parse1pux(data, warnings);
+  // 1Password's export has accounts[].vaults[]; any other file that merely has an "accounts" key is a generic list.
+  if (Array.isArray(data.accounts) && data.accounts.some((a) => a && Array.isArray(a.vaults))) return parse1pux(data, warnings);
   if (Array.isArray(data.items)) {
     if ('encrypted' in data || data.items.some((i) => typeof i.type === 'number')) return parseBitwardenJson(data, warnings);
     if (data.items.some((i) => Array.isArray(i.fields))) return parseEnpassJson(data, warnings);
-    return parseRecords(data.items.map((o) => flattenRecord(o)), 'JSON export', warnings);
+    return recordsFromJson(data.items, 'JSON export', warnings);
   }
-  // Shapes such as { "AUTHENTIFIANT": [ {...} ], "PERSONAL_INFO": [ ... ] }: one list per category.
-  const records = [];
-  for (const [section, value] of Object.entries(data)) {
-    if (Array.isArray(value)) {
-      for (const o of value) if (o && typeof o === 'object') records.push(flattenRecord({ section, ...o }));
-    }
-  }
-  if (records.length) return parseRecords(records, 'JSON export (sectioned)', warnings);
-  throw new Error('Unrecognised JSON structure.');
+  // Anything else: look for the list of records wherever it is (wrapper objects, one list per
+  // category, an object keyed by name, or a single record).
+  return recordsFromJson(data, 'Generic JSON', warnings);
+}
+
+function recordsFromJson(data, format, warnings) {
+  const { records, shape } = findRecords(data);
+  if (!records.length) throw new Error('No records found in this JSON. It should contain a list of objects, one per item.');
+  if (shape === 'sections') format = 'Generic JSON (several lists)';
+  return parseRecords(records, format, warnings);
 }
 
 function parseBitwardenJson(data, warnings) {
@@ -238,22 +231,6 @@ function uniqueList(list) {
   return [...new Set(list.filter(Boolean))];
 }
 
-function flattenRecord(obj, prefix = '', out = {}) {
-  for (const [k, v] of Object.entries(obj)) {
-    const key = prefix ? `${prefix}.${k}` : k;
-    if (v === null || v === undefined) continue;
-    if (Array.isArray(v)) {
-      if (v.every((x) => x === null || typeof x !== 'object')) out[key] = v.filter((x) => x !== null && x !== '').join('\n');
-      else v.forEach((x, i) => { if (x && typeof x === 'object') flattenRecord(x, `${key}${i}`, out); });
-    } else if (typeof v === 'object') {
-      flattenRecord(v, key, out);
-    } else {
-      out[key] = String(v);
-    }
-  }
-  return out;
-}
-
 // ---------- 1PIF (older 1Password format: JSON records separated by ***uuid*** lines) ----------
 
 function parse1pif(text, warnings) {
@@ -354,82 +331,12 @@ function parseCsvText(text, warnings) {
   return parseRecords(records, format, warnings);
 }
 
-// ---------- Shared record mapping ----------
-
-function parseRecords(records, format, warnings) {
-  const items = [];
-  let skipped = 0;
-  for (const rec of records) {
-    if (!Object.values(rec).some((v) => String(v).trim())) {
-      skipped++;
-      continue;
-    }
-    items.push(recordToItem(rec));
-  }
-  if (skipped) warnings.push(`${skipped} empty row(s) skipped.`);
-  return { format, items, warnings };
-}
-
-function recordToItem(rec) {
-  const keys = Object.keys(rec);
-  const used = new Set();
-  const take = (aliases) => {
-    let found = '';
-    for (const alias of aliases) {
-      for (const k of keys) {
-        if (norm(k) !== alias) continue;
-        used.add(k);
-        if (!found && String(rec[k]).trim() !== '') found = String(rec[k]);
-      }
-    }
-    return found;
-  };
-
-  const name = take(FIELD_ALIASES.name);
-  const urls = splitUrls(take(FIELD_ALIASES.url));
-  const username = take(FIELD_ALIASES.username).trim();
-  const password = take(FIELD_ALIASES.password);
-  const totp = take(FIELD_ALIASES.totp).trim();
-  const notes = take(FIELD_ALIASES.notes);
-  const folder = take(FIELD_ALIASES.folder).trim();
-  const vault = take(FIELD_ALIASES.vault).trim();
-  const fav = take(FIELD_ALIASES.favorite);
-  const typeRaw = take(FIELD_ALIASES.type);
-  const created = take(FIELD_ALIASES.created);
-  const updated = take(FIELD_ALIASES.updated);
-  const tags = take(FIELD_ALIASES.tags);
-
-  let type = typeFrom(typeRaw);
-  // Rows with nothing login-like (no user, password, site or one-time code) are treated as notes.
-  if (!typeRaw && !username && !password && !urls.length && !totp) type = 'note';
-
-  const customFields = keys
-    .filter((k) => !used.has(k) && String(rec[k]).trim() !== '')
-    .map((k) => ({ name: k, value: String(rec[k]), hidden: SENSITIVE.test(k) }));
-
-  const item = newItem({
-    type,
-    urls,
-    username,
-    password,
-    totp,
-    notes,
-    folder,
-    vault: vault || DEFAULT_VAULT,
-    favorite: /^(1|true|yes|y|x|on)$/i.test(fav.trim()),
-    tags: tags.split(/[,;]/).map((t) => t.trim()).filter(Boolean),
-    customFields,
-    createdAt: toIso(created),
-    updatedAt: toIso(updated),
-  });
-  item.name = name.trim() || hostOf(urls[0]) || username || 'Untitled';
-  return item;
-}
-
-function typeFrom(raw) {
-  const v = String(raw || '').toLowerCase();
-  if (/card|credit|debit|payment/.test(v)) return 'card';
-  if (/identity|passport|driver|licen[cs]e/.test(v)) return 'identity';
-  if (/note|memo/.test(v)) return 'note';
-  return 'login';
+/**
+ * Re-reads a parsed file with the user's column choices (column name -> field id from TARGETS).
+ * Returns a new parsed result, or the same one if the file has no columns to map.
+ */
+export function remapParsed(parsed, overrides) {
+  if (!parsed.records) return parsed;
+  const items = recordsToItems(parsed.records, overrides).map((it) => ({ ...it, source: parsed.format }));
+  return { ...parsed, items, count: items.length, columns: describeColumns(parsed.records, overrides) };
 }

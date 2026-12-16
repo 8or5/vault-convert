@@ -42,6 +42,10 @@
         <div class="toolbar">
           <div id="counts" class="counts"></div>
           <div id="bulk" class="bulk" hidden></div>
+          <div class="seg" role="group" aria-label="View">
+            <button data-action="view-mode" data-mode="list" title="Table with a detail panel">List</button>
+            <button data-action="view-mode" data-mode="grid" title="Spreadsheet: edit any cell, add or remove columns">Grid</button>
+          </div>
           <label class="sort">Sort
             <select id="sort">
               <option value="name">Name</option>
@@ -51,8 +55,9 @@
             </select>
           </label>
         </div>
+        <div id="gridbar" class="gridbar" hidden></div>
         <div class="table-wrap">
-          <table class="items">
+          <table class="items" id="table">
             <thead id="thead"></thead>
             <tbody id="rows"></tbody>
           </table>
@@ -63,7 +68,7 @@
   </div>
 
   <dialog id="modal" class="modal"></dialog>
-  <input type="file" id="file-input" multiple hidden accept=".csv,.json,.xml,.1pux,.1pif,.zip,.txt,.kdbx" />
+  <input type="file" id="file-input" multiple hidden accept=".csv,.json,.jsonl,.ndjson,.xml,.1pux,.1pif,.zip,.txt,.kdbx" />
   <input type="file" id="kdbx-input" hidden accept=".kdbx" />
   <input type="file" id="att-input" multiple hidden />
   <div id="toasts" class="toasts" aria-live="polite"></div>

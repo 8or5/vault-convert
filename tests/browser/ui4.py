@@ -8,7 +8,7 @@ async def main():
         await ctx.grant_permissions(["clipboard-read","clipboard-write"])
         app = await ctx.new_page()
         errs=[]; app.on("pageerror", lambda e: errs.append(str(e)))
-        await app.goto("file://" + os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "dist")) + "/vault-convert.html")
+        await app.goto("file://" + os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "dist")) + "/index.html")
         await app.screenshot(path=S+"/w.png")
         await app.set_input_files("#file-input", S+"/test.kdbx")
         await app.fill("input[name=password]","hunter2 pw"); await app.click("#cred-form button[type=submit]")

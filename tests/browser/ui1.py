@@ -10,7 +10,7 @@ async def main():
         page.on("console", lambda m: errs.append(m.text) if m.type=="error" else None)
         page.on("pageerror", lambda e: errs.append("PAGEERR "+str(e)))
         page.on("request", lambda r: reqs.append(r.url) if not r.url.startswith(("file:","data:","blob:")) else None)
-        await page.goto("file://" + os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "dist")) + "/vault-convert.html")
+        await page.goto("file://" + os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "dist")) + "/index.html")
         print("secure", await page.evaluate("window.isSecureContext"), "fsa", await page.evaluate("'showOpenFilePicker' in window"))
         await page.screenshot(path=S+"/s1.png")
         # open kdbx via fallback input

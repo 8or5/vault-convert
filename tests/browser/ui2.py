@@ -10,7 +10,7 @@ async def main():
         errs=[]
         page.on("console", lambda m: errs.append(m.text) if m.type=="error" else None)
         page.on("pageerror", lambda e: errs.append("PAGEERR "+str(e)+" "+str(e.stack)[:600]))
-        await page.goto("file://" + os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "dist")) + "/vault-convert.html")
+        await page.goto("file://" + os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "dist")) + "/index.html")
         await page.set_input_files("#file-input", S+"/test.kdbx")
         await page.fill("input[name=password]","hunter2 pw")
         await page.click("#cred-form button[type=submit]")

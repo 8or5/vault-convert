@@ -10,7 +10,7 @@ requests. Its Content-Security-Policy sets `connect-src 'none'`, so the browser 
 ## Use it
 
 1. Run `npm install && npm run build`.
-2. Open `dist/vault-convert.html` in any modern browser. Double-clicking the file is enough.
+2. Open `dist/index.html` in any modern browser. Double-clicking the file is enough. It is one self-contained file, so you can also copy it anywhere or serve it from any static host.
 
 ## As a KeePass client
 
@@ -44,6 +44,11 @@ See [docs/RESEARCH.md](docs/RESEARCH.md) for how this compares with Proton Pass 
 ## As a converter
 
 ## What it does
+
+- **Edit like a spreadsheet.** Switch the toolbar to **Grid**. Click a cell and type, or press Enter to edit it. Enter saves and moves down, Tab saves and moves right, Esc cancels. Paste a block copied from a spreadsheet (extra rows become new items), Ctrl+C copies a cell, Delete clears it.
+  - **Rows:** **+ Row** adds an item (in the current vault, folder, type and favourite view). The trash button on a row deletes it. The pencil opens the full item panel.
+  - **Columns:** **+ Column** adds a custom field to every item. The ▾ menu on a header can sort, rename, hide, move left or right, **set all** or **clear all** the rows in view, hide or show the values of a custom column, **move its values into a built-in field** (never overwriting), or **delete the column** from every item. **Columns…** shows, hides and reorders columns.
+  - Everything is undoable. Column layout lives in memory only, because custom column names can be private too.
 
 - **Import** several files at once. The format is detected from the file contents, and unknown layouts are read by
   matching column or field names. Columns that aren't recognised are kept as custom fields, so nothing is silently dropped.
@@ -79,9 +84,11 @@ See [docs/RESEARCH.md](docs/RESEARCH.md) for how this compares with Proton Pass 
 
 ## Formats
 
-**Import:** KeePass `.kdbx`, Bitwarden (JSON, CSV, password-protected JSON), 1Password (1PUX, 1PIF, CSV), Proton Pass (CSV), Dashlane (CSV, JSON), LastPass (CSV),
+**Import:** KeePass `.kdbx`, **any JSON** (a list of objects, a wrapper such as `{"accounts": [...]}`, nested records such as `credentials.password`, an object keyed by item name, several lists, or JSON Lines),  Bitwarden (JSON, CSV, password-protected JSON), 1Password (1PUX, 1PIF, CSV), Proton Pass (CSV), Dashlane (CSV, JSON), LastPass (CSV),
 KeePass 2 (XML, CSV), KeePassXC (CSV), Enpass (JSON, CSV), Monica (generic JSON or CSV), Apple Passwords (CSV),
 Chrome / Edge / Google (CSV), Firefox (CSV), and any CSV with a header row.
+
+For generic JSON and CSV, the import dialog shows **each column in the file and where it goes** (name, website, username, password, one-time code, notes, folder, vault, tags, favourite, created, updated, custom field, or skip). Change any of them and the preview updates before you import. Nothing is dropped: a column with no destination is kept as a custom field under its own name, and if two columns compete for the same single-valued field the loser is kept as a custom field too.
 
 **Export:** KeePass `.kdbx` (encrypted), Bitwarden password-protected JSON (encrypted), Vault Convert JSON (full fidelity), Generic CSV, Bitwarden JSON (unencrypted), Bitwarden CSV,
 1Password 1PUX, KeePass 2 XML, KeePassXC CSV, Proton Pass CSV, LastPass CSV, Dashlane CSV, Apple Passwords CSV,
@@ -99,7 +106,7 @@ Chrome / Google / Edge CSV.
 
 - **Unit tests** (`npm test`): TOTP vector, CSV, Bitwarden JSON, Proton Pass and Chrome CSV, Enpass JSON, 1PUX round trip, duplicate / merge / flag / linking logic, KDBX round trips (v3 and v4, Argon2, key files, attachments, history, recycle bin, merge), and Bitwarden encrypted export round trips.
 - **Cross-checked against independent implementations** (`npm run crosscheck`; needs `pip install pykeepass cryptography argon2-cffi`): databases written here open in pykeepass with the right contents, and Bitwarden encrypted files written here decrypt in a separate Python implementation, and vice versa.
-- **Headless Chromium** (`bash tests/browser/run.sh`, not part of `npm test`; needs python playwright and pykeepass): open a `.kdbx` with a wrong then right password; click-to-copy of password, username and live one-time code; edit and save (download path), re-checked with pykeepass; lock leaves no items in the page; unlock restores unsaved changes; recycle bin; encrypted KDBX and Bitwarden export from the popup; encrypted Bitwarden import prompt; the bookmark on mock login pages (matching site, two-step, host mismatch, expired, empty clipboard, one-time code); the assistant pop-up window; no network requests and no console errors.
+- **Headless Chromium** (`bash tests/browser/run.sh`, not part of `npm test`; needs python playwright and pykeepass): import arbitrary JSON and re-map its columns; edit cells, add, rename, fill, move and delete columns, paste a block, and undo in the grid; grid edits in an open KeePass file mark it unsaved and survive Save (re-read with pykeepass); lock removes the grid from the page; open a `.kdbx` with a wrong then right password; click-to-copy of password, username and live one-time code; edit and save (download path), re-checked with pykeepass; lock leaves no items in the page; unlock restores unsaved changes; recycle bin; encrypted KDBX and Bitwarden export from the popup; encrypted Bitwarden import prompt; the bookmark on mock login pages (matching site, two-step, host mismatch, expired, empty clipboard, one-time code); the assistant pop-up window; no network requests and no console errors.
 - **Not verified:**
   - Save in place (File System Access) can't be driven by headless automation. It is implemented with a download fallback, but I haven't watched it write to a real file.
   - The Picture-in-Picture assistant (only the pop-up fallback was exercised).
@@ -127,9 +134,9 @@ Chrome / Google / Edge CSV.
 
 ```
 npm install
-npm test          # unit tests (Node 22+)
+npm test          # unit tests (Node 20 or newer)
 npm run crosscheck  # compare with pykeepass / Python crypto (see above)
-npm run build     # writes dist/vault-convert.html
+npm run build     # writes dist/index.html
 ```
 
 Layout:
@@ -140,6 +147,9 @@ src/js/totp.js        RFC 6238 one-time codes, otpauth URIs
 src/js/csv.js         CSV reader and writer
 src/js/zip.js         ZIP reader (deflate via DecompressionStream) and writer (stored)
 src/js/importers.js   format detection and mapping to the item model
+src/js/records.js     generic column/key mapping, JSON record finder, JSON Lines
+src/js/grid.js        spreadsheet-style editing logic (cells, columns, paste), no DOM
+src/js/gridui.js      grid keyboard, cell editor, column menus
 src/js/exporters.js   export formats, with per-format notes on what they can't hold
 src/js/analysis.js    flags, duplicates, merging, authenticator linking, password generator
 src/js/kdbx.js        KeePass database engine (kdbxweb) and mapping to items

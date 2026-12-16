@@ -2,7 +2,8 @@
 // All data stays in memory on this page. Only display preferences are saved to localStorage.
 
 import { newItem, displayName, vaultOf, DEFAULT_VAULT, TYPE_LABEL, splitUrls, uniq } from './model.js';
-import { parseFile, NeedsPassword } from './importers.js';
+import { parseFile, NeedsPassword, remapParsed } from './importers.js';
+import { TARGETS } from './records.js';
 import { FORMATS, exportPlan, exportItems } from './exporters.js';
 import { analyse, linkTotp, suggestTotpTargets, generatePassword, exactKey, newestId } from './analysis.js';
 import { totpCode } from './totp.js';
@@ -21,6 +22,7 @@ import {
   makePacket, bookmarkletHref, PACKET_TTL_MS, openAssistWindow, currentAssistWindow, assistSupport,
 } from './autofill.js';
 import { renderAll, renderDetail, updateTotp, assistHtml } from './views.js';
+import { gridActions, gridKeydown, gridPaste, gridFocusin, gridDblclick, closeMenu } from './gridui.js';
 import { $, esc, toast } from './ui/dom.js';
 import { copyText } from './ui/clipboard.js';
 import { openModal, closeModal, promptText, confirmBox, chooseBox, credentialsDialog, isModalOpen } from './ui/modal.js';
@@ -128,32 +130,67 @@ function importVaultName(format) {
   return format.split(' ')[0];
 }
 
+const GENERIC_FORMATS = new Set(['Generic CSV', 'Generic JSON', 'Generic JSON (several lists)', 'JSON export']);
+
 function askImport(parsed) {
-  const counts = parsed.items.reduce((acc, i) => ((acc[i.type] = (acc[i.type] || 0) + 1), acc), {});
-  const preview = parsed.items.slice(0, 5).map((i) => `<li>${esc(displayName(i))} <small>${esc(TYPE_LABEL[i.type])}</small></li>`).join('');
+  let current = parsed;
+  const overrides = {};
+  const columns = parsed.columns;
+  const mapping = columns ? `
+      <details class="mapping" ${GENERIC_FORMATS.has(parsed.format) ? 'open' : ''}>
+        <summary>Columns in this file (${columns.length}): where each one goes</summary>
+        <p class="fine">Change a column’s destination if it was matched wrongly. “Custom field” keeps it on the item under its own name.</p>
+        <div class="map-wrap"><table class="map">
+          <thead><tr><th>Column</th><th>Example</th><th>Goes to</th></tr></thead>
+          <tbody>${columns.map((c) => `<tr>
+            <td>${esc(c.key)}</td><td class="ex">${esc(c.sample)}</td>
+            <td><select data-key="${esc(c.key)}" aria-label="Where ${esc(c.key)} goes">${TARGETS.map((t) => `<option value="${t.id}" ${t.id === c.target ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select></td>
+          </tr>`).join('')}</tbody>
+        </table></div>
+      </details>` : '';
   return openModal(`
     <h2>Import ${esc(parsed.fileName)}</h2>
-    <p class="lede">Detected <strong>${esc(parsed.format)}</strong> with <strong>${parsed.count}</strong> item(s).</p>
-    <div class="type-counts">${Object.entries(counts).map(([t, n]) => `<span class="chip info">${n} ${esc(TYPE_LABEL[t])}</span>`).join('')}</div>
+    <div id="imp-summary"></div>
     ${parsed.warnings.length ? `<ul class="warn-list">${parsed.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
     <form id="import-form" class="stack">
+      ${mapping}
       <label>Put imported items in vault<input id="imp-vault" value="${esc(importVaultName(parsed.format))}" required /></label>
       <p class="fine">If the file already has vault names, they are kept under this vault as "Name · Vault".</p>
       <label class="check"><input type="checkbox" id="imp-skip" checked /> Skip items that exactly match something already here</label>
-      <details><summary>Preview the first items</summary><ul class="preview">${preview}</ul></details>
+      <details><summary>Preview the first items</summary><ul class="preview" id="imp-preview"></ul></details>
       <div class="modal-actions">
         <button type="button" class="btn ghost" data-action="modal-close">Cancel</button>
-        <button class="btn primary" type="submit">Import ${parsed.count} item(s)</button>
+        <button class="btn primary" type="submit" id="imp-go"></button>
       </div>
     </form>`, {
+    wide: !!columns,
     onMount: (dlg) => {
+      const draw = () => {
+        const counts = current.items.reduce((acc, i) => ((acc[i.type] = (acc[i.type] || 0) + 1), acc), {});
+        dlg.querySelector('#imp-summary').innerHTML = `
+          <p class="lede">Detected <strong>${esc(current.format)}</strong> with <strong>${current.count}</strong> item(s).</p>
+          <div class="type-counts">${Object.entries(counts).map(([t, n]) => `<span class="chip info">${n} ${esc(TYPE_LABEL[t])}</span>`).join('')}</div>`;
+        dlg.querySelector('#imp-preview').innerHTML = current.items.slice(0, 5)
+          .map((i) => `<li>${esc(displayName(i))} <small>${esc(TYPE_LABEL[i.type])}${i.username ? ` · ${esc(i.username)}` : ''}${i.customFields.length ? ` · ${i.customFields.length} custom field(s)` : ''}</small></li>`).join('');
+        dlg.querySelector('#imp-go').textContent = `Import ${current.count} item(s)`;
+        dlg.querySelector('#imp-go').disabled = current.count === 0;
+      };
+      dlg.querySelector('.map')?.addEventListener('change', (e) => {
+        const sel = e.target.closest('select[data-key]');
+        if (!sel) return;
+        overrides[sel.dataset.key] = sel.value;
+        current = remapParsed(parsed, overrides);
+        draw();
+      });
       dlg.querySelector('#import-form').addEventListener('submit', (e) => {
         e.preventDefault();
         closeModal({
           vault: dlg.querySelector('#imp-vault').value.trim() || DEFAULT_VAULT,
           skipDupes: dlg.querySelector('#imp-skip').checked,
+          parsed: current,
         });
       });
+      draw();
     },
   });
 }
@@ -185,12 +222,13 @@ async function importFiles(files) {
       if (!parsed.items.length) { toast(`${file.name}: no items found`, 'error'); continue; }
       const choice = await askImport(parsed);
       if (!choice) continue;
+      const chosen = choice.parsed;
       snapshot();
       const existing = new Set(liveItems().map(exactKey));
-      const fileHasVaults = parsed.items.some((i) => i.vault && i.vault !== DEFAULT_VAULT);
+      const fileHasVaults = chosen.items.some((i) => i.vault && i.vault !== DEFAULT_VAULT);
       let added = 0;
       let skipped = 0;
-      for (const it of parsed.items) {
+      for (const it of chosen.items) {
         it.vault = fileHasVaults && it.vault !== DEFAULT_VAULT ? `${choice.vault} · ${it.vault}` : choice.vault;
         // Only items already present are skipped. Duplicates inside the file are kept so the duplicate tools can show them.
         if (choice.skipDupes && existing.has(exactKey(it))) { skipped++; continue; }
@@ -503,6 +541,8 @@ async function openAssistant() {
 // ---------- actions ----------
 
 const ACTIONS = {
+  ...gridActions,
+  'open-row': (el) => openDetail(el.dataset.id),
   'pick-files': () => $('#file-input').click(),
   import: () => $('#file-input').click(),
   'new-item': newItemAction,
@@ -769,7 +809,7 @@ document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-action]');
   if (!el) {
     const row = e.target.closest('tr[data-row]');
-    if (row && !e.target.closest('input,button,select,textarea,label,a')) openDetail(row.dataset.row);
+    if (row && !e.target.closest('input,button,select,textarea,label,a,#table.grid')) openDetail(row.dataset.row);
     return;
   }
   const action = ACTIONS[el.dataset.action];
@@ -780,6 +820,7 @@ document.addEventListener('click', (e) => {
 
 document.addEventListener('keydown', (e) => {
   noteActivity();
+  if (gridKeydown(e)) return;
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.vrow[data-action]')) {
     e.preventDefault();
     ACTIONS[e.target.dataset.action]?.(e.target, e);
@@ -822,12 +863,17 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+document.addEventListener('paste', (e) => { gridPaste(e); });
+document.addEventListener('focusin', gridFocusin);
+document.addEventListener('dblclick', gridDblclick);
+window.addEventListener('scroll', closeMenu, true);
 document.addEventListener('input', noteActivity);
 document.addEventListener('pointermove', noteActivity, { passive: true });
 
 document.addEventListener('change', (e) => {
   const el = e.target;
   if (el.id === 'sort') {
+    state.grid.sort = null;
     prefs.sort = el.value;
     savePrefs();
     render();

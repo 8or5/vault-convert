@@ -24,5 +24,5 @@ const html = template
   .replace('/*__JS__*/', () => js);
 
 await mkdir('dist', { recursive: true });
-await writeFile('dist/vault-convert.html', html);
-console.log(`Built dist/vault-convert.html (${(html.length / 1024).toFixed(1)} KB)`);
+await writeFile('dist/index.html', html);
+console.log(`Built dist/index.html (${(html.length / 1024).toFixed(1)} KB)`);
